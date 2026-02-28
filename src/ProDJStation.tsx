@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { Play, Download, Sparkles, Drum, Shuffle, Music, ChevronRight, X, Wand2, Settings, Send, Loader2, BarChart3, Bot } from 'lucide-react';
 import * as Tone from 'tone';
 import { useKeyboardShortcuts } from './useKeyboardShortcuts';
+import TutorialOverlay from './TutorialOverlay';
 import { getApiKey } from './ai/geminiClient';
 import { promptToMusic } from './ai/promptToMusic';
 import { generateGenrePreset, GENRES } from './ai/genrePresets';
@@ -377,6 +378,8 @@ export default function ProDJStation() {
   const [guideStep, setGuideStep] = useState(1);
   const [showGuide, setShowGuide] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
+  const [showTutorial, setShowTutorial] = useState(false);
+  const [tutorialStep, setTutorialStep] = useState(0);
 
   // ─── TRACK STATE (RC-505/Ditto 패턴: refs → React state 동기화) ──
   const [trackStates, setTrackStates] = useState<Record<TrackType, {
@@ -972,6 +975,7 @@ export default function ProDJStation() {
 
   if (!hasStarted) {
     return (
+      <>
       <div className="flex flex-col items-center justify-center min-h-screen bg-black select-none overflow-hidden relative">
         <div className="fixed inset-0 pointer-events-none overflow-hidden">
           <div className="absolute top-1/3 left-1/3 w-80 h-80 bg-red-600 rounded-full blur-[200px] opacity-10" />
@@ -1000,9 +1004,14 @@ export default function ProDJStation() {
               </div>
             </button>
             <p className="text-xs text-zinc-600 mt-2">초보자도 전문가처럼 • 가이드 워크플로우 내장</p>
+            <button onClick={() => setShowTutorial(true)} className="mt-3 px-5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-blue-300 font-bold transition-colors border border-zinc-700">
+              📖 튜토리얼 보기
+            </button>
           </div>
         </div>
       </div>
+      <TutorialOverlay isVisible={showTutorial} onClose={() => setShowTutorial(false)} currentStep={tutorialStep} onStepChange={setTutorialStep} />
+      </>
     );
   }
 
@@ -1107,6 +1116,9 @@ export default function ProDJStation() {
           </button>
           <button onClick={handleAnalyze} disabled={aiLoading || !hasAnyLoop} className={`action-btn ${hasAnyLoop ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white border-emerald-500/30' : 'bg-zinc-800 text-zinc-600 border-zinc-700 cursor-not-allowed'}`}>
             <BarChart3 size={20} /> Analyze
+          </button>
+          <button onClick={() => { setTutorialStep(0); setShowTutorial(true); }} className="action-btn bg-gradient-to-r from-indigo-600 to-blue-600 text-white border-indigo-500/30 hover:from-indigo-500 hover:to-blue-500">
+            📖 Tutorial
           </button>
           <div className="w-px h-8 bg-zinc-700/50 mx-1" />
           <button onClick={() => setShowAISettings(!showAISettings)} className={`action-btn ${getApiKey(apiKey) ? 'bg-gradient-to-r from-green-700 to-emerald-700 text-white border-green-500/30' : 'bg-zinc-800 text-amber-400 border-amber-500/30 animate-pulse'}`}>
@@ -1306,6 +1318,7 @@ export default function ProDJStation() {
           })}
         </div>
       </div>
+      <TutorialOverlay isVisible={showTutorial} onClose={() => setShowTutorial(false)} currentStep={tutorialStep} onStepChange={setTutorialStep} />
     </div>
   );
 }
