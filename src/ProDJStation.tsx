@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { Play, Download, Sparkles, Drum, Shuffle, Music, ChevronRight, X, Wand2, Settings, Send, Loader2, BarChart3, Bot } from 'lucide-react';
 import * as Tone from 'tone';
+import { useKeyboardShortcuts } from './useKeyboardShortcuts';
 import { getApiKey } from './ai/geminiClient';
 import { promptToMusic } from './ai/promptToMusic';
 import { generateGenrePreset, GENRES } from './ai/genrePresets';
@@ -170,16 +171,24 @@ function createTextureVoice(tex: typeof TEXTURES[TextureKey], volumeNode: Tone.V
   return { synth, filter, delay, reverb };
 }
 
-// ─── AUDIO ENGINE: TRACK MANAGER ────────────────────────────────
+// ─── TRACK STATE MACHINE (RC-505/Ditto 패턴) ────────────────────
+type TrackState = 'EMPTY' | 'RECORDING' | 'PLAYING' | 'OVERDUBBING' | 'STOPPED';
 
 class TrackManager {
   public part: Tone.Part | null = null;
   public events: { time: number; note: string; velocity: number; texture: TextureKey }[] = [];
-  public isRecording = false;
+  public state: TrackState = 'EMPTY';
   public isMuted = false;
   public volumeNode: Tone.Volume;
   public voices: Record<TextureKey, TextureVoice>;
   public loopBars = 4;
+
+  // Undo/Redo — RC-505 패턴: 마지막 오버더빙 레이어 단위
+  private undoStack: typeof this.events[] = [];
+  private redoStack: typeof this.events[] = [];
+
+  // Backward compatibility getters
+  get isRecording() { return this.state === 'RECORDING' || this.state === 'OVERDUBBING'; }
 
   constructor(_trackType: TrackType) {
     this.volumeNode = new Tone.Volume(0).toDestination();
@@ -189,14 +198,25 @@ class TrackManager {
     }
   }
 
+  // ── RECORD: 첫 녹음 시작 (EMPTY → RECORDING) ──
   start() {
     this.events = [];
+    this.undoStack = [];
+    this.redoStack = [];
     if (this.part) { this.part.dispose(); this.part = null; }
-    this.isRecording = true;
+    this.state = 'RECORDING';
+  }
+
+  // ── OVERDUB: 기존 루프 위에 새 이벤트 추가 (PLAYING → OVERDUBBING) ──
+  overdub() {
+    if (this.state !== 'PLAYING' && this.state !== 'STOPPED') return;
+    this.undoStack.push([...this.events]); // 현재 상태 백업
+    this.redoStack = []; // 새 오버더빙시 redo 스택 클리어
+    this.state = 'OVERDUBBING';
   }
 
   record(xPercent: number, force: number, textureName: TextureKey, scale: string[]) {
-    if (!this.isRecording) return;
+    if (this.state !== 'RECORDING' && this.state !== 'OVERDUBBING') return;
     const tex = TEXTURES[textureName];
     const noteIndex = Math.floor(xPercent * (scale.length - 1));
     let note = scale[Math.max(0, Math.min(noteIndex, scale.length - 1))];
@@ -214,12 +234,12 @@ class TrackManager {
     voice.synth.triggerAttackRelease(note, tex.noteDuration, undefined, vel);
   }
 
+  // ── COMMIT LOOP: 녹음/오버더빙 종료 → PLAYING ──
   commitLoop(quantize: boolean = true, bpm: number = 128) {
-    this.isRecording = false;
+    if (this.state !== 'RECORDING' && this.state !== 'OVERDUBBING') return;
     if (this.part) this.part.dispose();
-    if (this.events.length === 0) { this.part = null; return; }
+    if (this.events.length === 0) { this.part = null; this.state = 'EMPTY'; return; }
 
-    // Quantize events to nearest 16th note for musical alignment
     if (quantize) {
       this.events = this.events.map(e => ({ ...e, time: quantizeTime(e.time, bpm) }));
     }
@@ -238,10 +258,88 @@ class TrackManager {
     this.part.loopStart = 0;
     this.part.loopEnd = loopDurationSec;
     this.part.start(0);
+    this.state = 'PLAYING';
+  }
+
+  // ── STOP: 재생 정지 (PLAYING → STOPPED) ──
+  stop() {
+    if (this.part) { this.part.stop(); }
+    if (this.state === 'PLAYING' || this.state === 'OVERDUBBING') {
+      if (this.state === 'OVERDUBBING') this.commitLoop(true, Tone.Transport.bpm.value);
+      this.state = 'STOPPED';
+    }
+  }
+
+  // ── RESUME: 정지에서 재개 (STOPPED → PLAYING) ──
+  resume() {
+    if (this.state !== 'STOPPED' || !this.part) return;
+    this.part.start(0);
+    this.state = 'PLAYING';
+  }
+
+  // ── UNDO: 마지막 오버더빙 취소 (Ditto 1.5초 홀드 패턴) ──
+  undo(bpm: number) {
+    if (this.undoStack.length === 0) return;
+    this.redoStack.push([...this.events]);
+    this.events = this.undoStack.pop()!;
+    this._rebuildPart(bpm);
+  }
+
+  // ── REDO: 취소한 오버더빙 복구 ──
+  redo(bpm: number) {
+    if (this.redoStack.length === 0) return;
+    this.undoStack.push([...this.events]);
+    this.events = this.redoStack.pop()!;
+    this._rebuildPart(bpm);
+  }
+
+  // ── 내부: Part 재구성 ──
+  private _rebuildPart(bpm: number) {
+    if (this.part) this.part.dispose();
+    if (this.events.length === 0) { this.part = null; this.state = 'EMPTY'; return; }
+    const bps = bpm / 60;
+    const loopDurationSec = (this.loopBars * 4) / bps;
+    this.part = new Tone.Part((time, val) => {
+      if (this.isMuted) return;
+      const tex = TEXTURES[val.texture as TextureKey];
+      const voice = this.voices[val.texture as TextureKey];
+      voice.synth.triggerAttackRelease(val.note, tex.noteDuration, time, val.velocity);
+    }, this.events.map(e => ({ time: e.time, note: e.note, velocity: e.velocity, texture: e.texture })));
+    this.part.loop = true;
+    this.part.loopStart = 0;
+    this.part.loopEnd = loopDurationSec;
+    if (this.state === 'PLAYING' || this.state === 'STOPPED') this.part.start(0);
+  }
+
+  // ── PEDAL TAP: RC-505 상태 전이 (메인 풋스위치 1탭) ──
+  pedalTap(bpm: number) {
+    switch (this.state) {
+      case 'EMPTY':
+        this.start(); // → RECORDING
+        break;
+      case 'RECORDING':
+        this.commitLoop(true, bpm); // → PLAYING
+        break;
+      case 'PLAYING':
+        this.overdub(); // → OVERDUBBING
+        break;
+      case 'OVERDUBBING':
+        this.commitLoop(true, bpm); // → PLAYING
+        break;
+      case 'STOPPED':
+        this.resume(); // → PLAYING
+        break;
+    }
   }
 
   toggleMute() { this.isMuted = !this.isMuted; this.volumeNode.mute = this.isMuted; }
-  clear() { this.events = []; if (this.part) { this.part.dispose(); this.part = null; } }
+  clear() {
+    this.events = [];
+    this.undoStack = [];
+    this.redoStack = [];
+    if (this.part) { this.part.dispose(); this.part = null; }
+    this.state = 'EMPTY';
+  }
   dispose() {
     this.clear();
     for (const voice of Object.values(this.voices)) {
@@ -280,17 +378,18 @@ export default function ProDJStation() {
   const [showGuide, setShowGuide] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
 
-  // ─── TRACK STATE (loop-supreme 패턴: refs → React state 동기화) ──
+  // ─── TRACK STATE (RC-505/Ditto 패턴: refs → React state 동기화) ──
   const [trackStates, setTrackStates] = useState<Record<TrackType, {
-    isRecording: boolean;
-    isLoop: boolean;
+    state: TrackState;
     isMuted: boolean;
     eventCount: number;
+    canUndo: boolean;
+    canRedo: boolean;
   }>>({
-    KICK: { isRecording: false, isLoop: false, isMuted: false, eventCount: 0 },
-    BASS: { isRecording: false, isLoop: false, isMuted: false, eventCount: 0 },
-    LEAD: { isRecording: false, isLoop: false, isMuted: false, eventCount: 0 },
-    FX: { isRecording: false, isLoop: false, isMuted: false, eventCount: 0 },
+    KICK: { state: 'EMPTY', isMuted: false, eventCount: 0, canUndo: false, canRedo: false },
+    BASS: { state: 'EMPTY', isMuted: false, eventCount: 0, canUndo: false, canRedo: false },
+    LEAD: { state: 'EMPTY', isMuted: false, eventCount: 0, canUndo: false, canRedo: false },
+    FX: { state: 'EMPTY', isMuted: false, eventCount: 0, canUndo: false, canRedo: false },
   });
 
   // ─── AI STATE (ConnectEdu-6 패턴 계승) ──────────────────────
@@ -311,17 +410,18 @@ export default function ProDJStation() {
   const requestRef = useRef<number>(0);
   const canvasSizeRef = useRef({ w: 800, h: 450 });
 
-  // ── syncTrackState: ref→state 동기화 (loop-supreme 패턴) ──
+  // ── syncTrackState: ref→state 동기화 (RC-505 패턴) ──
   const syncTrackState = useCallback(() => {
     setTrackStates(() => {
       const next = {} as typeof trackStates;
       TRACK_TYPES.forEach(t => {
         const mgr = tracksRef.current[t];
         next[t] = {
-          isRecording: mgr?.isRecording ?? false,
-          isLoop: !!mgr?.part,
+          state: mgr?.state ?? 'EMPTY',
           isMuted: mgr?.isMuted ?? false,
           eventCount: mgr?.events.length ?? 0,
+          canUndo: (mgr as any)?.undoStack?.length > 0,
+          canRedo: (mgr as any)?.redoStack?.length > 0,
         };
       });
       return next;
@@ -853,7 +953,20 @@ export default function ProDJStation() {
     return () => clearTimeout(timer);
   }, [activeTrack, requestCoachAdvice, apiKey]);
 
-  const hasAnyLoop = TRACK_TYPES.some(t => trackStates[t].isLoop);
+  const hasAnyLoop = TRACK_TYPES.some(t => ['PLAYING', 'OVERDUBBING', 'STOPPED'].includes(trackStates[t].state));
+
+  // ─── KEYBOARD SHORTCUTS (RC-505 키보드 제스처 맵) ───────────────
+  const keyboardHandlers = useMemo(() => ({
+    onTrackSelect: (track: TrackType) => setActiveTrack(track),
+    onPedalTap: () => { const mgr = tracksRef.current[activeTrack]; if (mgr) { mgr.pedalTap(bpm); syncTrackState(); } },
+    onStop: () => { const mgr = tracksRef.current[activeTrack]; if (mgr) { mgr.stop(); syncTrackState(); } },
+    onMuteToggle: () => { const mgr = tracksRef.current[activeTrack]; if (mgr) { mgr.toggleMute(); syncTrackState(); } },
+    onUndo: () => { const mgr = tracksRef.current[activeTrack]; if (mgr) { mgr.undo(bpm); syncTrackState(); } },
+    onRedo: () => { const mgr = tracksRef.current[activeTrack]; if (mgr) { mgr.redo(bpm); syncTrackState(); } },
+    onClear: () => { const mgr = tracksRef.current[activeTrack]; if (mgr) { mgr.clear(); syncTrackState(); } },
+    onBpmChange: (delta: number) => setBpm(prev => Math.max(40, Math.min(300, prev + delta))),
+  }), [activeTrack, bpm, syncTrackState]);
+  useKeyboardShortcuts(keyboardHandlers, hasStarted);
 
   // ─── RENDER ───────────────────────────────────────────────────
 
@@ -922,10 +1035,20 @@ export default function ProDJStation() {
               <div className="text-3xl font-bold tracking-wider">{bpm} BPM — {currentScale}</div>
               <div className="flex gap-8 text-xs mt-1">
                 {TRACK_TYPES.map(t => {
-                  const { isRecording: isRec, isLoop, isMuted } = trackStates[t];
+                  const { state: ts, isMuted } = trackStates[t];
+                  const stateColor = ts === 'RECORDING' ? 'text-red-400 animate-lcd-blink'
+                    : ts === 'OVERDUBBING' ? 'text-yellow-400 animate-pulse'
+                    : ts === 'PLAYING' ? 'text-green-400'
+                    : ts === 'STOPPED' ? 'text-zinc-500'
+                    : isMuted ? 'text-zinc-600 line-through' : 'opacity-30';
+                  const stateLabel = ts === 'RECORDING' ? '●REC'
+                    : ts === 'OVERDUBBING' ? '◉DUB'
+                    : ts === 'PLAYING' ? '▶PLAY'
+                    : ts === 'STOPPED' ? '■STOP'
+                    : isMuted ? 'MUTE' : '—';
                   return (
-                    <span key={t} className={`font-bold ${isRec ? 'text-red-400 animate-lcd-blink' : isLoop ? 'text-green-400' : isMuted ? 'text-zinc-600 line-through' : 'opacity-30'}`}>
-                      {t} {isRec ? '●REC' : isLoop ? '▶LOOP' : isMuted ? 'MUTE' : '—'}
+                    <span key={t} className={`font-bold ${stateColor}`}>
+                      {t} {stateLabel}
                     </span>
                   );
                 })}
@@ -1128,13 +1251,18 @@ export default function ProDJStation() {
         <div className="grid grid-cols-4 gap-0 divide-x divide-zinc-800/50">
           {TRACK_TYPES.map(t => {
             const isActive = activeTrack === t;
-            const { isRecording: isRec, isLoop: isLooping, isMuted, eventCount } = trackStates[t];
+            const { state: ts, isMuted, eventCount, canUndo } = trackStates[t];
+            const isRec = ts === 'RECORDING';
+            const isOverdub = ts === 'OVERDUBBING';
+            const isPlaying = ts === 'PLAYING';
+            const isStopped = ts === 'STOPPED';
             return (
               <div key={t} onClick={() => { setActiveTrack(t); if (guideStep === 1) setGuideStep(2); }}
                 className={`flex flex-col items-center py-5 px-4 cursor-pointer transition-all ${isActive ? 'bg-zinc-900/30' : 'hover:bg-zinc-900/15'}`}
               >
                 <div className="flex gap-2 mb-3">
                   <button onClick={e => { e.stopPropagation(); tracksRef.current[t]?.toggleMute(); syncTrackState(); }} className={`pill-btn ${isMuted ? 'pill-btn-red active' : 'pill-btn-red'}`}>{isMuted ? 'MUTED' : 'FX'}</button>
+                  {canUndo && <button onClick={e => { e.stopPropagation(); tracksRef.current[t]?.undo(bpm); syncTrackState(); }} className="pill-btn pill-btn-green" title="Undo last overdub">UNDO</button>}
                   <button onClick={e => { e.stopPropagation(); setActiveTrack(t); if (guideStep === 1) setGuideStep(2); }} className={`pill-btn ${isActive ? 'pill-btn-green active' : 'pill-btn-green'}`}>TRACK</button>
                 </div>
                 <div className="flex items-center gap-2 mb-2">
@@ -1146,19 +1274,30 @@ export default function ProDJStation() {
                   <button onClick={() => {
                     const mgr = tracksRef.current[t];
                     if (!mgr) return;
-                    if (mgr.isRecording) { mgr.commitLoop(true, bpm); if (guideStep === 5) setGuideStep(6); }
-                    else { mgr.start(); if (guideStep === 3) setGuideStep(4); }
+                    mgr.pedalTap(bpm);
+                    if (guideStep === 3 && mgr.state === 'RECORDING') setGuideStep(4);
+                    if (guideStep === 5 && mgr.state === 'PLAYING') setGuideStep(6);
                     syncTrackState();
                   }} className="pedal-btn">
-                    <div className={`pedal-ring ${isRec ? 'pedal-ring-rec animate-pulse-red' : isLooping ? 'pedal-ring-play' : isMuted ? 'pedal-ring-muted' : ''}`} />
+                    <div className={`pedal-ring ${isRec ? 'pedal-ring-rec animate-pulse-red' : isOverdub ? 'pedal-ring-rec animate-pulse' : isPlaying ? 'pedal-ring-play' : isMuted ? 'pedal-ring-muted' : ''}`}
+                      style={isOverdub ? { borderColor: '#eab308' } : undefined} />
                     {isRec ? (
                       <div className="flex flex-col items-center gap-1"><div className="w-5 h-5 rounded-sm bg-white" /><span className="text-xs font-bold text-zinc-400">STOP</span></div>
-                    ) : isLooping ? (
-                      <div className="flex flex-col items-center gap-1"><Play size={24} className="text-green-400" /><span className="text-xs font-bold text-green-500">LOOP</span></div>
+                    ) : isOverdub ? (
+                      <div className="flex flex-col items-center gap-1"><div className="w-5 h-5 rounded-full bg-yellow-400 animate-pulse" /><span className="text-xs font-bold text-yellow-500">DUB</span></div>
+                    ) : isPlaying ? (
+                      <div className="flex flex-col items-center gap-1"><Play size={24} className="text-green-400" /><span className="text-xs font-bold text-green-500">PLAY</span></div>
+                    ) : isStopped ? (
+                      <div className="flex flex-col items-center gap-1"><div className="w-5 h-5 rounded-sm bg-zinc-500" /><span className="text-xs font-bold text-zinc-400">STOP</span></div>
                     ) : (
                       <div className="flex flex-col items-center gap-1"><div className="w-4 h-4 rounded-full bg-red-500" /><span className="text-xs font-bold text-zinc-400">REC</span></div>
                     )}
                   </button>
+                  {(isPlaying || isOverdub || isStopped) && (
+                    <button onClick={() => { tracksRef.current[t]?.stop(); syncTrackState(); }}
+                      className="absolute -right-3 -top-1 w-6 h-6 rounded-full bg-zinc-800 border border-zinc-600 flex items-center justify-center text-xs hover:bg-red-900 transition-colors"
+                      title="Stop (double-tap)">■</button>
+                  )}
                 </div>
                 <div className="mt-3 text-xl font-black" style={{ color: isActive ? TRACK_COLORS[t] : '#333' }}>{TRACK_TYPES.indexOf(t) + 1}</div>
                 <button onClick={e => { e.stopPropagation(); tracksRef.current[t]?.clear(); syncTrackState(); }} className="mt-1 text-xs font-bold text-zinc-700 hover:text-red-400 transition-colors uppercase tracking-wider min-h-[36px]">clear/hold</button>
