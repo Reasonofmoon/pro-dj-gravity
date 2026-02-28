@@ -1,0 +1,197 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-chassis: #1a1a1e;
+  --color-chassis-light: #2a2a2e;
+  --color-chassis-dark: #0e0e10;
+  --color-panel: #232328;
+  --color-lcd-bg: #0a2018;
+  --color-lcd-text: #4ade80;
+  --color-led-red: #ef4444;
+  --color-led-green: #22c55e;
+  --color-led-blue: #3b82f6;
+  --color-led-amber: #f59e0b;
+  --color-accent-red: #dc2626;
+  --color-knob: #3a3a3e;
+  --font-lcd: 'JetBrains Mono', 'Courier New', monospace;
+  --font-label: 'Inter', system-ui, sans-serif;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body, #root {
+  height: 100%; width: 100%; overflow: hidden;
+  background: #0a0a0c;
+  font-family: var(--font-label);
+  color: #ccc;
+}
+
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
+
+/* ─── Chassis ─── */
+.chassis {
+  background: linear-gradient(180deg, #1e1e22 0%, #141416 50%, #0e0e10 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), inset 0 -1px 0 rgba(0,0,0,0.5), 0 0 60px rgba(0,0,0,0.8);
+}
+
+.chassis-panel {
+  background: linear-gradient(180deg, #28282e 0%, #1e1e22 100%);
+  border: 1px solid #333;
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.04), 0 2px 8px rgba(0,0,0,0.4);
+}
+
+/* ─── LCD Display ─── */
+.lcd-display {
+  background: linear-gradient(180deg, #061a10 0%, #0a2818 50%, #061a10 100%);
+  border: 2px solid #1a3a28;
+  border-radius: 6px;
+  box-shadow: inset 0 0 30px rgba(0,0,0,0.6), inset 0 0 10px rgba(74, 222, 128, 0.05), 0 0 8px rgba(74, 222, 128, 0.1);
+  font-family: var(--font-lcd);
+  color: #4ade80;
+  text-shadow: 0 0 8px rgba(74, 222, 128, 0.4);
+}
+
+/* ─── LED ─── */
+.led { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 6px currentColor; }
+.led-on { opacity: 1; }
+.led-off { opacity: 0.2; }
+
+/* ─── Knob ─── */
+.knob {
+  width: 52px; height: 52px; border-radius: 50%;
+  background: conic-gradient(from -135deg, #555, #333, #444, #555);
+  border: 2px solid #222;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.6), inset 0 0 8px rgba(0,0,0,0.5);
+  position: relative; cursor: pointer;
+}
+.knob::after {
+  content: ''; position: absolute; top: 4px; left: 50%;
+  transform: translateX(-50%); width: 2px; height: 12px;
+  background: #ccc; border-radius: 1px;
+}
+
+/* ─── Red Stripe ─── */
+.red-stripe {
+  background: linear-gradient(90deg, transparent 0%, #dc2626 10%, #ef4444 50%, #dc2626 90%, transparent 100%);
+  height: 3px;
+  box-shadow: 0 0 12px rgba(220, 38, 38, 0.4);
+}
+
+/* ─── Pedal Button (WCAG 44px+) ─── */
+.pedal-btn {
+  width: 120px; height: 120px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #3a3a42, #1a1a1e 70%);
+  border: 3px solid #333;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.06), inset 0 -2px 4px rgba(0,0,0,0.4);
+  cursor: pointer; transition: all 0.15s ease;
+  display: flex; align-items: center; justify-content: center;
+  position: relative;
+}
+.pedal-btn:hover { background: radial-gradient(circle at 35% 35%, #444, #222 70%); }
+.pedal-btn:active { box-shadow: 0 1px 4px rgba(0,0,0,0.6), inset 0 2px 4px rgba(0,0,0,0.4); transform: translateY(1px); }
+.pedal-ring {
+  position: absolute; inset: -8px; border-radius: 50%;
+  border: 3px solid transparent; transition: border-color 0.3s, box-shadow 0.3s;
+}
+.pedal-ring-rec { border-color: var(--color-led-red); box-shadow: 0 0 24px rgba(239, 68, 68, 0.5), inset 0 0 12px rgba(239, 68, 68, 0.2); }
+.pedal-ring-play { border-color: var(--color-led-green); box-shadow: 0 0 24px rgba(34, 197, 94, 0.5), inset 0 0 12px rgba(34, 197, 94, 0.2); }
+.pedal-ring-muted { border-color: #555; box-shadow: 0 0 8px rgba(100,100,100,0.2); }
+
+/* ─── Pill Button (WCAG 44px min-height) ─── */
+.pill-btn {
+  min-height: 44px; min-width: 44px;
+  padding: 8px 20px;
+  border-radius: 14px;
+  font-size: 12px; font-weight: 800;
+  letter-spacing: 0.1em; text-transform: uppercase;
+  border: 1px solid transparent;
+  cursor: pointer; transition: all 0.2s;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.pill-btn-red { background: rgba(239, 68, 68, 0.15); color: #f87171; border-color: rgba(239, 68, 68, 0.3); }
+.pill-btn-red:hover { background: rgba(239, 68, 68, 0.3); }
+.pill-btn-red.active { background: rgba(239, 68, 68, 0.4); box-shadow: 0 0 16px rgba(239, 68, 68, 0.3); }
+.pill-btn-green { background: rgba(34, 197, 94, 0.15); color: #4ade80; border-color: rgba(34, 197, 94, 0.3); }
+.pill-btn-green:hover { background: rgba(34, 197, 94, 0.3); }
+.pill-btn-green.active { background: rgba(34, 197, 94, 0.4); box-shadow: 0 0 16px rgba(34, 197, 94, 0.3); }
+
+/* ─── Action Button (Affordance — large, colorful) ─── */
+.action-btn {
+  min-height: 52px; padding: 12px 24px;
+  border-radius: 14px;
+  font-size: 14px; font-weight: 800;
+  letter-spacing: 0.05em;
+  border: 2px solid transparent;
+  cursor: pointer; transition: all 0.25s;
+  display: inline-flex; align-items: center; gap: 10px;
+  text-transform: uppercase;
+}
+.action-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,0,0,0.3); }
+.action-btn:active { transform: translateY(0); }
+
+/* ─── Step Guide ─── */
+.step-badge {
+  width: 36px; height: 36px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 16px; font-weight: 900;
+}
+.step-badge-active { background: #3b82f6; color: white; box-shadow: 0 0 16px rgba(59,130,246,0.4); }
+.step-badge-done { background: #22c55e; color: white; }
+.step-badge-pending { background: #27272a; color: #555; border: 2px solid #333; }
+
+/* ─── Horizontal Slider ─── */
+input[type='range'].h-slider {
+  -webkit-appearance: none; appearance: none;
+  height: 8px;
+  background: linear-gradient(90deg, #1a1a1e, #2a2a2e);
+  border-radius: 4px; border: 1px solid #333; outline: none; cursor: pointer;
+}
+input[type='range'].h-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #888, #555);
+  border: 1px solid #222; box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+}
+
+/* ─── Select ─── */
+select.hw-select {
+  appearance: none;
+  background: #1a1a1e url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23888'/%3E%3C/svg%3E") no-repeat right 10px center;
+  border: 1px solid #333; border-radius: 6px;
+  color: #ccc; padding: 10px 28px 10px 12px;
+  font-size: 13px; font-family: var(--font-label);
+  min-height: 44px;
+  outline: none; cursor: pointer;
+}
+select.hw-select:focus { border-color: #555; }
+
+/* ─── Animations ─── */
+@keyframes pulse-red {
+  0%, 100% { box-shadow: 0 0 8px rgba(239,68,68,0.3); }
+  50% { box-shadow: 0 0 24px rgba(239,68,68,0.6); }
+}
+@keyframes lcd-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+@keyframes pulse-glow {
+  0%, 100% { box-shadow: 0 0 8px currentColor; }
+  50% { box-shadow: 0 0 20px currentColor, 0 0 40px currentColor; }
+}
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes bounce-hint {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+.animate-pulse-red { animation: pulse-red 1s ease-in-out infinite; }
+.animate-lcd-blink { animation: lcd-blink 1.5s ease-in-out infinite; }
+.animate-pulse-glow { animation: pulse-glow 2s ease-in-out infinite; }
+.animate-fade-in { animation: fade-in 0.5s ease-out; }
+.animate-bounce-hint { animation: bounce-hint 1.5s ease-in-out infinite; }
